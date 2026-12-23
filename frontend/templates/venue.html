@@ -1,70 +1,44 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>CrickIQ | Venue Chase Difficulty</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-</head>
-
-<body class="venue-page">
-
-<nav class="navbar">
-    <h2>🏏 CrickIQ</h2>
-    <div>
-        <a href="/">Home</a>
-        <a href="/chase">Chase Analyzer</a>
-        <a href="/team">Team Selector</a>
-        <a href="/venue">Venue Difficulty</a>
+{% extends "base.html" %}
+{% block title %}Venues{% endblock %}
+{% block content %}
+<div class="page">
+    <div class="page-head">
+        <div>
+            <h1>Venue chase record</h1>
+            <p>How often the side batting second wins at each ground, from your own match dataset. Grounds with fewer than five results are left out.</p>
+        </div>
     </div>
-</nav>
-
-<header class="venue-header">
-    <h1>📍 Venue-Based Chase Difficulty</h1>
-    <p>Historical IPL analysis of chase success across venues</p>
-</header>
-
-<div class="venue-container">
-    <table>
-        <thead>
-            <tr>
-                <th>Venue</th>
-                <th>Matches</th>
-                <th>Chase Success %</th>
-                <th>Difficulty</th>
-            </tr>
-        </thead>
-        <tbody id="venueTable"></tbody>
-    </table>
+    <section class="panel" aria-live="polite">
+        <div id="venue-body"><div class="skeleton" style="height:260px"></div></div>
+    </section>
 </div>
+{% endblock %}
 
-<footer>
-    <p>© 2025 CrickIQ | AI Cricket Intelligence</p>
-</footer>
-
+{% block scripts %}
 <script>
-async function loadVenueData() {
-    const res = await fetch("http://127.0.0.1:5000/venue_chase_stats");
-    const data = await res.json();
-
-    const table = document.getElementById("venueTable");
-    table.innerHTML = "";
-
-    data.forEach(v => {
-        const row = document.createElement("tr");
-
-        row.innerHTML = `
-            <td>${v.venue}</td>
-            <td>${v.matches}</td>
-            <td>${v.chase_success}%</td>
-            <td class="${v.difficulty.toLowerCase()}">${v.difficulty}</td>
-        `;
-
-        table.appendChild(row);
-    });
-}
-
-loadVenueData();
+(async () => {
+    const box = document.getElementById("venue-body");
+    const { esc, icon } = CrickIQ;
+    try {
+        const data = await CrickIQ.get("/api/venues");
+        if (!data.available) {
+            box.innerHTML = `<div class="empty">${icon("database")}<h3>No match data yet</h3><p>${esc(data.reason)}</p>
+                <p class="small" style="margin-top:10px">The IPL <b>matches.csv</b> from Kaggle has the right columns. The file stays on your machine and is not committed.</p></div>`;
+            return;
+        }
+        if (!data.venues.length) {
+            box.innerHTML = `<div class="empty">${icon("info")}<h3>Not enough results</h3><p>No ground has ${data.min_matches} or more completed matches in the dataset.</p></div>`;
+            return;
+        }
+        const cls = { Easy: "", Medium: "pill--amber", Hard: "pill--red" };
+        box.innerHTML = `<div class="table-wrap"><table class="table">
+            <thead><tr><th>Venue</th><th class="num">Matches</th><th class="num">Chases won</th><th style="width:28%">Chase success</th><th class="num"></th><th>Verdict</th></tr></thead>
+            <tbody>${data.venues.map(v => `<tr><td>${esc(v.venue)}</td><td class="num">${v.matches}</td><td class="num">${v.chase_wins}</td>
+                <td><div class="bar"><span style="width:${v.chase_success}%"></span></div></td><td class="num"><b>${v.chase_success.toFixed(1)}%</b></td>
+                <td><span class="pill ${cls[v.difficulty]}">${v.difficulty} to chase</span></td></tr>`).join("")}</tbody></table></div>`;
+    } catch (err) {
+        box.innerHTML = `<p class="error-text">${icon("alert")} ${esc(err.message)}</p>`;
+    }
+})();
 </script>
-
-</body>
-</html>
+{% endblock %}

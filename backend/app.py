@@ -1,350 +1,199 @@
-from flask import Flask, render_template, session, request, jsonify
-from flask_cors import CORS
-from team_csp import select_team
-from minimax_strategy import get_strategy
-import pandas as pd
+"""
+CrickIQ web app: chase analysis (expectiminimax), most-probable scoring plan
+(A*), playing XI selection (CSP) and venue difficulty.
+
+Run:  python app.py           (from backend/)
+"""
+
+import os
 import random
+import sys
+from pathlib import Path
 
-app = Flask(
-    __name__,
-    template_folder="../frontend/templates",
-    static_folder="../frontend/static"
-)
-app.secret_key = "crickiq_secret"
+from flask import Flask, jsonify, redirect, render_template, request, url_for
 
-CORS(app)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-matches = pd.read_csv("data/matches.csv")
+from engine.astar import most_probable_plan                       # noqa: E402
+from engine.ball_model import INTENTS, outcome_probs, expected_runs_per_over, wicket_prob  # noqa: E402
+from engine.expectiminimax import analyse_chase, best_bowling_plan, win_probability     # noqa: E402
+from engine.team_csp import ROLE_LIMITS, load_players, select_xi  # noqa: E402
+from engine.venues import venue_stats                             # noqa: E402
 
-# ===================== AI HELPER FUNCTIONS =====================
+ROOT = Path(__file__).resolve().parents[1]
+MAX_BALLS = 120          # T20 scope: the model is calibrated for 20-over chases
+MAX_TARGET = 300
 
-def calculate_win_probability(target, current, balls, wickets):
-    runs_left = target - current
 
-    if runs_left <= 0:
-        return 100
+class BadInput(ValueError):
+    pass
 
-    if balls <= 0 or wickets <= 0:
-        return 0
 
-    # Required Run Rate
-    rrr = (runs_left * 6) / balls
-
-    # ---- Base progress ----
-    progress = current / target
-
-    # ---- RRR pressure (non-linear) ----
-    if rrr <= 6:
-        rrr_factor = 1
-    elif rrr <= 9:
-        rrr_factor = 0.75
-    elif rrr <= 12:
-        rrr_factor = 0.5
-    else:
-        rrr_factor = 0.25
-
-    # ---- Wicket pressure ----
-    if wickets >= 7:
-        wicket_factor = 1
-    elif wickets >= 4:
-        wicket_factor = 0.65
-    else:
-        wicket_factor = 0.35
-
-    probability = progress * 100
-    probability *= rrr_factor
-    probability *= wicket_factor
-
-    # ---- Nerves randomness ----
-    probability *= random.uniform(0.9, 1.1)
-
-    return round(max(0, min(100, probability)), 2)
-
-# ===================== ROUTES =====================
-
-@app.route("/")
-def home():
-    return render_template("index.html")
-
-@app.route("/chase")
-def chase():
-    return render_template("chase.html")
-
-@app.route("/team")
-def team():
-    return render_template("team.html")
-
-@app.route("/dashboard")
-def dashboard():
-    return render_template("dashboard.html")
-
-# ===================== CHASE ANALYZER =====================
-
-@app.route('/analyze_chase', methods=['POST'])
-def analyze_chase():
-    data = request.json
-
-    target = int(data['target'])
-    current = int(data['current'])
-    balls_left = int(data['balls'])
-    wickets_left = int(data['wickets'])
-
-    required_runs = target - current
-
-    if required_runs <= 0:
-        return jsonify({
-            "result": "Already Won ✅",
-            "probability": 100,
-            "pattern": []
-        })
-
-    rrr = required_runs / (balls_left / 6)
-
-    if wickets_left >= 7:
-        max_run = 6
-    elif wickets_left >= 4:
-        max_run = 4
-    else:
-        max_run = 2
-
-    probability = calculate_win_probability(
-        target, current, balls_left, wickets_left
-    )
-
-    runs = required_runs
-    balls = balls_left
-    pattern = []
-
-    while runs > 0 and balls > 0:
-        run = random.choice([0, 1, 1, 2, 2, 3, 4])
-        run = min(run, max_run)
-        pattern.append(run)
-        runs -= run
-        balls -= 1
-
-    result = "Chase Possible ✅" if runs <= 0 else "Chase Might Be Difficult ⚠️"
-
-    return jsonify({
-        "result": result,
-        "probability": probability,
-        "pattern": pattern[:12]
-    })
-
-# ===================== TEAM SELECTION (CSP) =====================
-
-@app.route("/select_team")
-def select_team_api():
+def _int(data: dict, key: str, lo: int, hi: int) -> int:
+    value = data.get(key)
     try:
-        team = select_team()
-        return jsonify({
-            "team": team,
-            "total_credits": sum(p["credits"] for p in team)
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)})
+        value = int(value)
+    except (TypeError, ValueError):
+        raise BadInput(f"'{key}' must be a whole number.")
+    if not lo <= value <= hi:
+        raise BadInput(f"'{key}' must be between {lo} and {hi}.")
+    return value
 
-# ===================== MINIMAX STRATEGY =====================
 
-@app.route("/minimax_strategy", methods=["POST"])
-def minimax_api():
-    data = request.json
-    target = int(data["target"])
-    current = int(data["current"])
-    balls = int(data["balls"])
-    wickets = int(data["wickets"])
-
-    runs_left = target - current
-    strategy, score = get_strategy(runs_left, balls, wickets)
-
-    explanation = {
-        "Aggressive": "AI suggests attacking shots to maximize scoring despite risk.",
-        "Balanced": "AI suggests controlled aggression balancing risk and reward.",
-        "Defensive": "AI suggests protecting wickets and rotating strike."
-    }
-
-    return jsonify({
-        "strategy": strategy,
-        "confidence": round(min(95, max(40, score)), 2),
-        "reason": explanation[strategy]
-    })
-
-# ===================== 🎯 WHAT-IF SCENARIO SIMULATOR =====================
-
-@app.route("/what_if", methods=["POST"])
-def what_if():
-
-    data = request.json
-
-    target = data["target"]
-    current = data["current"]
-    balls = data["balls"]
-    wickets = data["wickets"]
-    scenario = data["scenario"]
-
-    # Copy state (DO NOT mutate live state)
-    new_score = current
-    balls_left = balls
-    wickets_left = wickets
-
-    # Apply scenario
-    if scenario == "over_15":
-        new_score += 15
-        balls_left = max(0, balls_left - 6)
-
-    elif scenario == "wicket":
-        wickets_left = max(0, wickets_left - 1)
-
-    elif scenario == "two_dots":
-        balls_left = max(0, balls_left - 2)
-
-    # Simple probability heuristic
-    runs_needed = max(0, target - new_score)
-
-    if balls_left == 0 or wickets_left == 0:
-        probability = 0
+def _state(data: dict) -> tuple[int, int, int]:
+    """(runs_needed, balls_left, wickets_left) from target/current or runs_needed."""
+    if "runs_needed" in data:
+        runs = _int(data, "runs_needed", 0, MAX_TARGET)
     else:
-        rr_required = (runs_needed / balls_left) * 6
-        probability = max(0, min(100, 100 - rr_required * 5))
+        target = _int(data, "target", 1, MAX_TARGET)
+        current = _int(data, "current", 0, MAX_TARGET + 6)
+        runs = max(target - current, 0)
+    balls = _int(data, "balls", 0, MAX_BALLS)
+    wickets = _int(data, "wickets", 0, 10)
+    return runs, balls, wickets
 
-    return jsonify({
-        "scenario": scenario.replace("_", " ").title(),
-        "new_score": new_score,
-        "balls_left": balls_left,
-        "wickets_left": wickets_left,
-        "probability": round(probability, 2)
-    })
 
-@app.route("/init_match", methods=["POST"])
-def init_match():
-    data = request.json
+def _json() -> dict:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise BadInput("Send a JSON object.")
+    return data
 
-    session["match"] = {
-        "target": int(data["target"]),
-        "score": int(data["current"]),
-        "balls": int(data["balls"]),
-        "wickets": int(data["wickets"]),
-        "timeline": [],
-        "probability": [],
-        "rrr": [],
-        "wicket_balls": []
-    }
 
-    return jsonify({"status": "initialized"})
+def _snapshot(runs: int, balls: int, wickets: int) -> dict:
+    return {"runs_needed": runs, "balls_left": balls, "wickets_left": wickets,
+            "win_probability": win_probability(runs, balls, wickets)}
 
-@app.route("/simulate_ball", methods=["POST"])
-def simulate_ball():
-    if "match" not in session:
-        return jsonify({"error": "Match not initialized"}), 400
 
-    m = session["match"]
+SCENARIOS = {
+    "big_over": ("15-run over", lambda r, b, w: (max(r - 15, 0), max(b - 6, 0), w)),
+    "quiet_over": ("4-run over", lambda r, b, w: (max(r - 4, 0), max(b - 6, 0), w)),
+    "wicket": ("Wicket next ball", lambda r, b, w: (r, max(b - 1, 0), max(w - 1, 0))),
+    "two_dots": ("Two dot balls", lambda r, b, w: (r, max(b - 2, 0), w)),
+    "boundary": ("Six next ball", lambda r, b, w: (max(r - 6, 0), max(b - 1, 0), w)),
+}
 
-    if m["balls"] <= 0 or m["wickets"] <= 0:
-        return jsonify({"match_over": True})
 
-    wicket_weight = 5 if m["wickets"] > 6 else 10 if m["wickets"] > 3 else 18
+def create_app() -> Flask:
+    app = Flask(__name__, template_folder=str(ROOT / "frontend" / "templates"),
+                static_folder=str(ROOT / "frontend" / "static"))
+    app.config["SECRET_KEY"] = os.environ.get("CRICKIQ_SECRET_KEY") or os.urandom(32)
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+    players = load_players()
 
-    outcome = random.choices(
-        [0,1,2,3,4,6,"W"],
-        weights=[18,22,20,6,14,10,wicket_weight]
-    )[0]
+    @app.errorhandler(BadInput)
+    def bad_input(err):
+        return jsonify({"error": str(err)}), 400
 
-    m["balls"] -= 1
+    # ---------- pages ----------
+    @app.get("/")
+    def home():
+        sample = {"runs": 54, "balls": 36, "wickets": 6}
+        analysis = analyse_chase(sample["runs"], sample["balls"], sample["wickets"])
+        return render_template("index.html", active="home", sample=sample, analysis=analysis)
 
-    if outcome == "W":
-        m["wickets"] -= 1
-        m["wicket_balls"].append(len(m["timeline"]))
-    else:
-        m["score"] += outcome
+    @app.get("/chase")
+    def chase():
+        return render_template("chase.html", active="chase", intents=INTENTS)
 
-    win_prob = calculate_win_probability(
-        m["target"], m["score"], m["balls"], m["wickets"]
-    )
+    @app.get("/team")
+    def team():
+        return render_template("team.html", active="team", players=players, roles=ROLE_LIMITS)
 
-    runs_left = m["target"] - m["score"]
-    rrr = round(runs_left / (m["balls"] / 6), 2) if m["balls"] > 0 else 0
+    @app.get("/venue")
+    def venue():
+        return render_template("venue.html", active="venue")
 
-    m["timeline"].append(m["score"])
-    m["probability"].append(win_prob)
-    m["rrr"].append(rrr)
+    @app.get("/strategy")
+    @app.get("/dashboard")
+    def legacy():
+        return redirect(url_for("chase"), code=301)
 
-    session["match"] = m
+    # ---------- API ----------
+    @app.get("/api/health")
+    def health():
+        return jsonify({"status": "ok", "players": len(players)})
 
-    return jsonify({
-        "score": m["score"],
-        "balls": m["balls"],
-        "wickets": m["wickets"],
-        "timeline": m["timeline"],
-        "probability": m["probability"],
-        "rrr": m["rrr"],
-        "wickets_fallen": m["wicket_balls"],
-        "target": m["target"]
-    })
+    @app.post("/api/chase")
+    def api_chase():
+        runs, balls, wickets = _state(_json())
+        analysis = analyse_chase(runs, balls, wickets).to_dict()
+        plan = most_probable_plan(runs, balls, wickets).to_dict()
+        model = {}
+        for intent in INTENTS:          # what each intent looks like against the bowler's best reply
+            reply = best_bowling_plan(intent, runs, balls, wickets)
+            model[intent] = {"bowling_reply": reply,
+                             "runs_per_over": round(expected_runs_per_over(intent, reply, max(wickets, 1)), 2),
+                             "wicket_chance": round(wicket_prob(intent, reply, max(wickets, 1)) * 100, 1)}
+        return jsonify({"state": {"runs_needed": runs, "balls_left": balls, "wickets_left": wickets},
+                        "analysis": analysis, "plan": plan, "intent_model": model})
 
-@app.route("/venue")
-def venue():
-    return render_template("venue.html")
+    @app.post("/api/what-if")
+    def api_what_if():
+        runs, balls, wickets = _state(_json())
+        base = win_probability(runs, balls, wickets)
+        out = []
+        for key, (label, apply) in SCENARIOS.items():
+            snap = _snapshot(*apply(runs, balls, wickets))
+            snap.update(key=key, label=label, delta=round(snap["win_probability"] - base, 2))
+            out.append(snap)
+        return jsonify({"base": base, "scenarios": out})
 
-@app.route("/venue_chase_stats")
-def venue_chase_stats():
-    venue_stats = {}
-
-    for _, row in matches.iterrows():
-        venue = row.get("venue")
-        winner = row.get("winner")
-        team2 = row.get("team2")
-        result = row.get("result")
-
-        # Skip invalid or abandoned matches
-        if (
-            pd.isna(venue)
-            or pd.isna(winner)
-            or pd.isna(team2)
-            or result == "no result"
-        ):
-            continue
-
-        if venue not in venue_stats:
-            venue_stats[venue] = {
-                "matches": 0,
-                "chase_wins": 0
-            }
-
-        venue_stats[venue]["matches"] += 1
-
-        # Team batting second wins = successful chase
-        if winner == team2:
-            venue_stats[venue]["chase_wins"] += 1
-
-    result_data = []
-
-    for venue, stats in venue_stats.items():
-        if stats["matches"] == 0:
-            continue
-
-        success_rate = round(
-            (stats["chase_wins"] / stats["matches"]) * 100, 2
-        )
-
-        if success_rate > 55:
-            difficulty = "Easy"
-        elif success_rate > 40:
-            difficulty = "Medium"
+    @app.post("/api/simulate")
+    def api_simulate():
+        """Bowl one ball: the batting side plays `intent`, the bowler picks its best
+        reply from the game tree, the outcome is sampled from the ball model."""
+        data = _json()
+        runs, balls, wickets = _state(data)
+        intent = data.get("intent", "Balanced")
+        if intent not in INTENTS:
+            raise BadInput(f"'intent' must be one of {', '.join(INTENTS)}.")
+        if runs <= 0 or balls <= 0 or wickets <= 0:
+            raise BadInput("This chase is already over.")
+        rng = random.Random(data["seed"]) if isinstance(data.get("seed"), int) else random
+        plan = best_bowling_plan(intent, runs, balls, wickets)
+        outcomes, weights = zip(*outcome_probs(intent, plan, wickets))
+        outcome = rng.choices(outcomes, weights=weights)[0]
+        if outcome == "W":
+            wickets -= 1
         else:
-            difficulty = "Hard"
+            runs = max(runs - outcome, 0)
+        balls -= 1
+        snap = _snapshot(runs, balls, wickets)
+        snap.update(outcome=outcome, bowling_plan=plan,
+                    over_complete=balls % 6 == 0,
+                    finished=runs == 0 or balls == 0 or wickets == 0)
+        return jsonify(snap)
 
-        result_data.append({
-            "venue": venue,
-            "matches": stats["matches"],
-            "chase_success": success_rate,
-            "difficulty": difficulty
-        })
+    @app.get("/api/players")
+    def api_players():
+        return jsonify([p.__dict__ for p in players])
 
-    # Sort venues by difficulty (Hard → Easy)
-    result_data.sort(key=lambda x: x["chase_success"])
+    @app.post("/api/team")
+    def api_team():
+        data = _json()
+        budget = data.get("budget", 100)
+        if not isinstance(budget, (int, float)) or not 60 <= budget <= 120:
+            raise BadInput("'budget' must be between 60 and 120 credits.")
+        max_overseas = _int({"v": data.get("max_overseas", 4)}, "v", 0, 11)
+        locked = data.get("locked", [])
+        excluded = data.get("excluded", [])
+        if not all(isinstance(x, list) and all(isinstance(n, str) for n in x) for x in (locked, excluded)):
+            raise BadInput("'locked' and 'excluded' must be lists of player names.")
+        result = select_xi(players, budget=float(budget), max_overseas=max_overseas,
+                           locked=set(locked), excluded=set(excluded))
+        return jsonify(result.to_dict()), (200 if result.found else 422)
 
-    return jsonify(result_data)
+    @app.get("/api/venues")
+    def api_venues():
+        return jsonify(venue_stats())
 
-# ===================== MAIN =====================
+    return app
+
+
+app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host=os.environ.get("CRICKIQ_HOST", "127.0.0.1"),
+            port=int(os.environ.get("CRICKIQ_PORT", "5000")),
+            debug=os.environ.get("CRICKIQ_DEBUG") == "1")

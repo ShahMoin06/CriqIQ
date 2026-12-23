@@ -1,89 +1,94 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>CrickIQ | Team Selection (CSP)</title>
-
-    <!-- Global Styles -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-</head>
-
-<body class="team-page">
-
-<!-- NAVBAR -->
-<nav class="navbar">
-    <h2>🏏 CrickIQ</h2>
-    <div>
-        <a href="/">Home</a>
-        <a href="/chase">Chase Analyzer</a>
-        <a href="/team">Team Selector</a>
-        <a href="/venue">Venue Difficulty</a>
+{% extends "base.html" %}
+{% block title %}Playing XI{% endblock %}
+{% block content %}
+<div class="page">
+    <div class="page-head">
+        <div>
+            <h1>Playing XI</h1>
+            <p>Set the rules, lock in players you must pick and leave out the ones you can't. The constraint solver returns the highest-rated legal eleven and proves nothing better exists.</p>
+        </div>
     </div>
-</nav>
 
-<!-- HEADER -->
-<header class="team-header">
-    <h1>🏏 <span>CrickIQ</span> – Team Selection using CSP</h1>
-    <p>AI-based Playing XI Generator (Constraint Satisfaction Problem)</p>
-</header>
+    <div class="grid-side">
+        <form id="team-form" class="panel panel--sticky" novalidate>
+            <div class="panel__head"><h2>Rules</h2></div>
+            <div class="field">
+                <label for="budget">Credit budget: <span id="budget-out">100</span></label>
+                <input id="budget" type="range" min="72" max="120" step="0.5" value="100">
+            </div>
+            <div class="field">
+                <label for="overseas">Most overseas players</label>
+                <select id="overseas">
+                    {% for n in range(0, 5) %}<option value="{{ n }}" {% if n == 4 %}selected{% endif %}>{{ n }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <span class="label">Role limits</span>
+                <table class="table small">
+                    <tbody>
+                    {% for role, (lo, hi) in roles.items() %}
+                        <tr><td>{{ role }}</td><td class="num">{{ lo }} to {{ hi }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="hint" id="picks-hint">No players locked or left out.</p>
+            <p class="error-text" id="team-error" role="alert"></p>
+            <button class="btn btn--block" type="submit" id="pick-btn" style="margin-top:14px">{{ icon('users') }} Pick the XI</button>
+        </form>
 
-<!-- MAIN CONTAINER -->
-<div class="team-container">
-    <button class="primary-btn" onclick="generateTeam()">Generate Playing XI</button>
-
-    <div id="error" class="error"></div>
-
-    <div id="teamGrid" class="team-grid"></div>
-
-    <div id="summary" class="summary"></div>
-</div>
-
-<footer>
-    <p>© 2025 CrickIQ | AI Cricket Intelligence</p>
-</footer>
-
-<script>
-async function generateTeam() {
-    const grid = document.getElementById("teamGrid");
-    const errorDiv = document.getElementById("error");
-    const summary = document.getElementById("summary");
-
-    grid.innerHTML = "";
-    errorDiv.innerText = "";
-    summary.innerText = "";
-
-    try {
-        const res = await fetch("/select_team");
-        const data = await res.json();
-
-        if (data.error) {
-            errorDiv.innerText = data.error;
-            return;
-        }
-
-        data.team.forEach(p => {
-            const card = document.createElement("div");
-            card.className = "player-card";
-            card.innerHTML = `
-                <h3>${p.name}</h3>
-                <div class="badge-row">
-                    <span class="badge role">${p.role}</span>
-                    <span class="badge ${p.country === "Overseas" ? "overseas" : "local"}">
-                        ${p.country}
-                    </span>
+        <div class="stack">
+            <section class="panel" aria-labelledby="xi-h" aria-live="polite">
+                <div class="panel__head"><h2 id="xi-h">Best eleven</h2><p id="xi-summary"></p></div>
+                <div class="role-counts" id="role-counts"></div>
+                <div class="table-wrap">
+                    <table class="table" id="xi-table">
+                        <thead><tr><th>Player</th><th>Role</th><th>Overseas</th><th class="num">Credits</th><th class="num">Rating</th></tr></thead>
+                        <tbody><tr><td colspan="5"><div class="skeleton" style="height:240px"></div></td></tr></tbody>
+                    </table>
                 </div>
-                <p><b>Credits:</b> ${p.credits}</p>
-            `;
-            grid.appendChild(card);
-        });
+                <div class="facts" id="search-facts"></div>
+            </section>
 
-        summary.innerText = "Total Credits Used: " + data.total_credits;
+            <section class="panel" aria-labelledby="pool-h">
+                <div class="panel__head">
+                    <h2 id="pool-h">Player pool</h2>
+                    <div class="pool-filter">
+                        <label class="visually-hidden" for="role-filter">Filter by role</label>
+                        <select id="role-filter" style="width:auto">
+                            <option value="">All roles</option>
+                            {% for role in roles %}<option>{{ role }}</option>{% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table class="table" id="pool-table">
+                        <thead><tr><th>Player</th><th>Role</th><th>Overseas</th><th class="num">Credits</th><th class="num">Rating</th><th class="num">Lock / leave out</th></tr></thead>
+                        <tbody>
+                        {% for p in players|sort(attribute='rating', reverse=True) %}
+                            <tr data-name="{{ p.name }}" data-role="{{ p.role }}">
+                                <td>{{ p.name }}</td>
+                                <td>{{ p.role }}</td>
+                                <td>{% if p.overseas %}<span class="pill pill--amber">Overseas</span>{% endif %}</td>
+                                <td class="num">{{ '%.1f' % p.credits }}</td>
+                                <td class="num">{{ p.rating }}</td>
+                                <td class="num">
+                                    <span class="toggle-group">
+                                        <button type="button" class="toggle toggle--lock" aria-pressed="false" aria-label="Lock {{ p.name }} into the XI" title="Must pick">{{ icon('lock') }}</button>
+                                        <button type="button" class="toggle toggle--ban" aria-pressed="false" aria-label="Leave {{ p.name }} out" title="Leave out">{{ icon('ban') }}</button>
+                                    </span>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+{% endblock %}
 
-    } catch (e) {
-        errorDiv.innerText = "Backend not running or API error";
-    }
-}
-</script>
-
-</body>
-</html>
+{% block scripts %}
+<script src="{{ url_for('static', filename='team.js') }}"></script>
+{% endblock %}

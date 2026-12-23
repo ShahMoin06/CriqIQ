@@ -1,108 +1,59 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>CrickIQ | AI Cricket Intelligence</title>
-
-    <!-- Flask static CSS -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-</head>
-
-<body class="home">
-
-<!-- NAVBAR -->
-<nav class="navbar">
-    <h2>🏏 CrickIQ</h2>
-    <div>
-        <a href="/">Home</a>
-        <a href="/chase">Chase Analyzer</a>
-        <a href="/team">Team Selector</a>
-        <a href="/venue">Venue Difficulty</a>
-    </div>
-</nav>
-
-<!-- HERO SECTION -->
+{% extends "base.html" %}
+{% block title %}T20 chase analytics{% endblock %}
+{% block content %}
 <section class="hero">
-    <div class="hero-content">
-        <h1>AI-Powered Cricket Decision System</h1>
-        <p>
-            Smart chase analysis, optimal playing XI selection,  
-            and data-driven cricket intelligence using Artificial Intelligence.
-        </p>
-
-        <div class="hero-buttons">
-            <a href="/chase">🔍 Analyze Chase</a>
-            <a href="/team">🧩 Build Playing XI</a>
-            <a href="/venue">📍 Venue Difficulty</a>
+    <div class="hero__img" aria-hidden="true"></div>
+    <div class="hero__inner">
+        <div>
+            <h1>Know the odds of every chase, ball by ball.</h1>
+            <p class="hero__lede">CrickIQ solves the whole remaining innings as a game between bat and ball, then tells you the win probability and how hard to bat the next over.</p>
+            <div class="hero__cta">
+                <a class="btn" href="{{ url_for('chase') }}">{{ icon('target') }} Analyze a chase</a>
+                <a class="btn btn--ghost" href="{{ url_for('team') }}">{{ icon('users') }} Build a playing XI</a>
+            </div>
         </div>
+        <aside class="live-card" aria-label="Worked example">
+            <p class="live-card__state">{{ sample.runs }} needed off {{ sample.balls }} balls, {{ sample.wickets }} wickets in hand</p>
+            <p class="live-card__prob">{{ '%.1f' % analysis.win_probability }}%</p>
+            <div class="winbar"><span style="width: {{ analysis.win_probability }}%"></span></div>
+            <table>
+                {% for intent, value in analysis.intent_values.items() %}
+                <tr><td>Bat {{ intent|lower }} next over</td><td>{{ '%.1f' % value }}%</td></tr>
+                {% endfor %}
+            </table>
+            <p class="muted">Computed live by the expectiminimax solver for this page.</p>
+        </aside>
     </div>
 </section>
 
-<!-- DASHBOARD / FEATURES -->
-<section class="features">
-
-    <h2 class="section-title">📊 AI Match Intelligence</h2>
-
-    <div class="dashboard-grid">
-
-        <!-- Chase Analyzer -->
-        <div class="dash-card">
-            <h3>⚡ Chase Analyzer (A*)</h3>
-            <p>
-                Predicts realistic chase success probability by considering
-                required runs, remaining balls, wickets, and run rate using heuristic search.
-            </p>
-            <a href="/chase">Open Module →</a>
-        </div>
-
-        <!-- Strategy Advisor -->
-        <div class="dash-card">
-            <h3>🧠 Strategy Advisor (Minimax)</h3>
-            <p>
-                Game-theory based AI recommends Aggressive, Balanced,
-                or Defensive batting strategies against bowling decisions.
-            </p>
-            <a href="/chase">Open Module →</a>
-        </div>
-
-        <!-- Team Selection -->
-        <div class="dash-card">
-            <h3>🧩 Team Selection (CSP)</h3>
-            <p>
-                Constraint Satisfaction Problem solver selects the optimal
-                Playing XI under real cricket constraints.
-            </p>
-            <a href="/team">Open Module →</a>
-        </div>
-
-        <!-- NEW: Venue Difficulty -->
-        <div class="dash-card">
-            <h3>📍 Venue-Based Chase Difficulty</h3>
-            <p>
-                Uses historical IPL match data to analyze venue-wise
-                chase success rates and classifies grounds as Easy, Medium, or Hard for chasing.
-            </p>
-            <a href="/venue">Open Module →</a>
-        </div>
-
-        <!-- Algorithms -->
-        <div class="dash-card">
-            <h3>📚 AI Algorithms Used</h3>
-            <ul>
-                <li>A* Search Algorithm</li>
-                <li>Minimax Algorithm</li>
-                <li>Constraint Satisfaction Problems (CSP)</li>
-                <li>Statistical Data Analysis (IPL Dataset)</li>
-            </ul>
-        </div>
-
+<section class="engines">
+    <h2>Three search algorithms, each answering one match question.</h2>
+    <p>Every number is computed, not looked up: the solvers run on each request, and each one returns the work it did so you can check it.</p>
+    <div class="engine-list">
+        <article class="engine">
+            <h3><a href="{{ url_for('chase') }}">Chase analyzer</a></h3>
+            <div>
+                <p class="engine__q">What are our chances, and how should we bat the next over?</p>
+                <p class="engine__how">Expectiminimax: the batting side picks an intent, the bowling side picks a plan to stop it, and the ball outcome is a chance node. The tree collapses into a dynamic-programming table over runs, balls and wickets, solved exactly with NumPy.</p>
+            </div>
+            <div class="engine__meta"><span><b>States</b> up to 360,000 for a 20-over chase</span><span><b>Solve</b> under half a second, then cached</span><span><b>Also</b> what-if scenarios and a ball-by-ball simulator</span></div>
+        </article>
+        <article class="engine">
+            <h3><a href="{{ url_for('chase') }}#route">Safest scoring route</a></h3>
+            <div>
+                <p class="engine__q">If every ball has to come off, which shots should we attempt?</p>
+                <p class="engine__how">A* search over (runs needed, balls left). Each shot costs &minus;ln P(it comes off), so the cheapest path is the most probable one. The heuristic charges each remaining run at the cheapest cost per run, which never overestimates, so the route is optimal.</p>
+            </div>
+            <div class="engine__meta"><span><b>Prunes</b> any state needing more than 6 an over</span><span><b>Reports</b> nodes expanded</span></div>
+        </article>
+        <article class="engine">
+            <h3><a href="{{ url_for('team') }}">Playing XI</a></h3>
+            <div>
+                <p class="engine__q">Which eleven gives the highest rating inside the rules?</p>
+                <p class="engine__how">Constraint search with backtracking, forward checking and branch and bound: 11 players, a credit budget, an overseas cap and role limits. Three exact relaxations bound each branch, including a knapsack table on credits.</p>
+            </div>
+            <div class="engine__meta"><span><b>Pool</b> 40 fictional players</span><span><b>Search</b> 2<sup>40</sup> subsets cut to hundreds of nodes</span><span><b>Checked</b> against brute force in the tests</span></div>
+        </article>
     </div>
 </section>
-
-<!-- FOOTER -->
-<footer>
-    <p>© 2025 CrickIQ | AI Cricket Intelligence</p>
-</footer>
-
-</body>
-</html>
+{% endblock %}
