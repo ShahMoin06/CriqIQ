@@ -1,82 +1,119 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>CrickIQ | Chase Analyzer</title>
-    <link rel="stylesheet" href="../static/styles.css">
-</head>
-<body>
-
-<!-- NAVBAR -->
-<nav class="navbar">
-    <h2>🏏 CrickIQ</h2>
-    <div>
-        <a href="/">Home</a>
-        <a href="/chase">Chase Analyzer</a>
-        <a href="/team">Team Selector</a>
-        <a href="/venue">Venue Difficulty</a>
+{% extends "base.html" %}
+{% block title %}Chase analyzer{% endblock %}
+{% block content %}
+<div class="page">
+    <div class="page-head">
+        <div>
+            <h1>Chase analyzer</h1>
+            <p>Enter the match situation. The solver plays out every remaining ball with both captains choosing their best option, and returns the exact win probability.</p>
+        </div>
     </div>
-</nav>
 
-<!-- CHASE ANALYZER -->
-<div class="chase-container">
-    <div class="chase-box">
+    <div class="grid-side">
+        <form id="chase-form" class="panel panel--sticky" novalidate>
+            <div class="panel__head"><h2>Match situation</h2></div>
+            <div class="field">
+                <label for="target">Target</label>
+                <input id="target" name="target" type="number" min="1" max="300" value="180" required>
+            </div>
+            <div class="field-pair">
+                <div class="field">
+                    <label for="current">Score</label>
+                    <input id="current" name="current" type="number" min="0" max="306" value="126" required>
+                </div>
+                <div class="field">
+                    <label for="wkts">Wickets down</label>
+                    <input id="wkts" name="wkts" type="number" min="0" max="10" value="4" required>
+                </div>
+            </div>
+            <div class="field-pair">
+                <div class="field">
+                    <label for="overs">Overs bowled</label>
+                    <input id="overs" name="overs" type="number" min="0" max="20" value="14" required>
+                </div>
+                <div class="field">
+                    <label for="extra">+ balls</label>
+                    <input id="extra" name="extra" type="number" min="0" max="5" value="0" required>
+                </div>
+            </div>
+            <p class="hint" id="situation-hint">20-over chase. 54 needed off 36 balls.</p>
+            <p class="error-text" id="form-error" role="alert"></p>
+            <button class="btn btn--block" type="submit" id="analyze-btn" style="margin-top:14px">{{ icon('target') }} Analyze chase</button>
+        </form>
 
-        <h2>⚡ A* Chase Analyzer + 🧠 Minimax Strategy</h2>
-
-        <!-- INPUT FORM -->
-        <div class="form-grid">
-            <input id="target" type="number" placeholder="Target Score">
-            <input id="current" type="number" placeholder="Current Score">
-            <input id="balls" type="number" placeholder="Balls Left">
-            <input id="wickets" type="number" placeholder="Wickets Left">
-        </div>
-
-        <button onclick="analyze()">Analyze Chase</button>
-        <br><br>
-        <button onclick="getMinimax()">AI Strategy Advisor</button>
-
-        <!-- STRATEGY RESULT -->
-        <div class="result-box" id="strategyBox"></div>
-
-        <!-- CHASE RESULT -->
-        <div class="result-box" id="result"></div>
-
-        <!-- 🔥 WHAT-IF SCENARIO SIMULATOR -->
-        <div class="scenario-box">
-            <h3>🎯 What-If Scenario Simulator</h3>
-
-            <button onclick="simulate('over_15')">❓ Next over goes for 15</button>
-            <button onclick="simulate('wicket')">❓ A wicket falls</button>
-            <button onclick="simulate('two_dots')">❓ Two dot balls</button>
-
-            <div class="result-box" id="simulation-result"></div>
-        </div>
-
-        <!-- 📊 LIVE MATCH ANALYTICS -->
-        <div class="simulation-box">
-            <h3>📈 Live Match Analytics</h3>
-
-            <div class="sim-controls">
-                <button onclick="start()">▶ Start</button>
-                <button onclick="pause()">⏸ Pause</button>
-                <button onclick="resume()">▶ Resume</button>
+        <div class="stack" id="results" aria-live="polite">
+            <div class="scoreboard" id="scoreboard">
+                <div class="sb-hero">
+                    <p class="sb-label">Win probability</p>
+                    <p class="sb-value" id="sb-prob">&ndash;</p>
+                    <div class="winbar"><span id="sb-bar" style="width:0"></span></div>
+                </div>
+                <div><p class="sb-label">Runs needed</p><p class="sb-value" id="sb-runs">&ndash;</p></div>
+                <div><p class="sb-label">Balls left</p><p class="sb-value" id="sb-balls">&ndash;</p><p class="sb-note" id="sb-overs"></p></div>
+                <div><p class="sb-label">Required rate</p><p class="sb-value" id="sb-rrr">&ndash;</p><p class="sb-note">runs per over</p></div>
+                <div><p class="sb-label">Wickets in hand</p><p class="sb-value" id="sb-wkts">&ndash;</p></div>
             </div>
 
-            <canvas id="runChart"></canvas>
-            <canvas id="probChart"></canvas>
-        </div>
+            <section class="panel" aria-labelledby="intent-h">
+                <div class="panel__head">
+                    <h2 id="intent-h">How to bat the next over</h2>
+                    <p>Win probability if you commit to one intent for the over and the bowler answers every ball with their best plan.</p>
+                </div>
+                <div class="table-wrap">
+                    <table class="table" id="intent-table">
+                        <thead><tr><th>Intent</th><th>Win probability</th><th class="num"></th><th class="num">Runs / over</th><th class="num">Wicket chance / ball</th><th>Bowler's reply</th></tr></thead>
+                        <tbody><tr><td colspan="6"><div class="skeleton" style="height:96px"></div></td></tr></tbody>
+                    </table>
+                </div>
+            </section>
 
+            <div class="row-2">
+                <section class="panel" aria-labelledby="whatif-h">
+                    <div class="panel__head"><h2 id="whatif-h">What if</h2><p>Change from now</p></div>
+                    <table class="table" id="whatif-table">
+                        <thead><tr><th>Next</th><th class="num">Win</th><th class="num">Change</th></tr></thead>
+                        <tbody><tr><td colspan="3"><div class="skeleton" style="height:150px"></div></td></tr></tbody>
+                    </table>
+                </section>
+
+                <section class="panel" id="route" aria-labelledby="route-h">
+                    <div class="panel__head"><h2 id="route-h">Safest scoring route</h2><p>A* search</p></div>
+                    <p class="muted small" style="margin-bottom:14px">The shot sequence with the highest chance of every ball coming off as planned.</p>
+                    <div class="overs" id="route-overs"><div class="skeleton" style="height:120px"></div></div>
+                    <div class="facts" id="route-facts"></div>
+                </section>
+            </div>
+
+            <section class="panel" aria-labelledby="sim-h">
+                <div class="panel__head">
+                    <h2 id="sim-h">Play it out</h2>
+                    <p>Pick an intent and bowl. The bowler reads the game tree; the ball is drawn from the model.</p>
+                </div>
+                <div class="sim-controls">
+                    <div class="sim-group">
+                    <div class="segmented" role="radiogroup" aria-label="Batting intent">
+                        {% for intent in intents %}
+                        <label><input type="radio" name="intent" value="{{ intent }}" {% if intent == 'Balanced' %}checked{% endif %}><span>{{ intent }}</span></label>
+                        {% endfor %}
+                    </div>
+                    <label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="follow-advice"> Follow the advice each over</label>
+                    </div>
+                    <div class="sim-group">
+                    <button class="btn btn--ghost" type="button" id="ball-btn">{{ icon('play') }} Bowl a ball</button>
+                    <button class="btn btn--ghost" type="button" id="over-btn">{{ icon('fast-forward') }} Bowl an over</button>
+                    <button class="btn btn--ghost" type="button" id="reset-btn">{{ icon('rotate-ccw') }} Reset</button>
+                    </div>
+                </div>
+                <div class="chart-box"><canvas id="sim-chart" aria-label="Win probability after each ball" role="img"></canvas></div>
+                <div class="ball-log" id="ball-log" aria-label="Balls bowled"></div>
+                <p class="sim-status" id="sim-status">Bowl a ball to start the simulation from the current situation.</p>
+            </section>
+        </div>
     </div>
 </div>
+{% endblock %}
 
-<footer>
-    <p>© 2025 CrickIQ | AI Cricket Intelligence</p>
-</footer>
-
-<!-- Chart.js -->
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script src="../static/script.js"></script>
-
-</body>
-</html>
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous"></script>
+<script src="{{ url_for('static', filename='chase.js') }}"></script>
+{% endblock %}
